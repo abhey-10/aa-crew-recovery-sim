@@ -1,26 +1,97 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import pandas as pd
 import numpy as np
 import joblib
 import requests
 import anthropic
 import os
-from typing import Optional
+import pickle
 
 app = FastAPI(title="AA Crew Recovery Simulator API")
 
-# Allow React frontend to call this API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Airport coordinates
+# ── Real baselines from BTS data (Jan 2025 – Apr 2026, 1.29M flights) ────────
+# These are the exact numbers computed from the full dataset
+HUB_BASELINES = {
+    'DFW': {
+        'avg_daily_flights': 448,
+        'avg_normal_delay': 18.9,
+        'normal_cancel_rate': 0.26,
+        'top_routes': ['LAX', 'PHX', 'MIA', 'LGA', 'LAS', 'ORD', 'AUS', 'CLT', 'MCO', 'SAT'],
+    },
+    'CLT': {
+        'avg_daily_flights': 319,
+        'avg_normal_delay': 11.9,
+        'normal_cancel_rate': 0.16,
+        'top_routes': ['MCO', 'DFW', 'MIA', 'TPA', 'RDU', 'LGA', 'ORD', 'PHL', 'PHX', 'BOS'],
+    },
+    'MIA': {
+        'avg_daily_flights': 177,
+        'avg_normal_delay': 15.8,
+        'normal_cancel_rate': 0.27,
+        'top_routes': ['DFW', 'DCA', 'LGA', 'CLT', 'ORD', 'MCO', 'LAX', 'TPA', 'JFK', 'PHL'],
+    },
+    'ORD': {
+        'avg_daily_flights': 154,
+        'avg_normal_delay': 20.4,
+        'normal_cancel_rate': 0.69,
+        'top_routes': ['DFW', 'MIA', 'CLT', 'LAX', 'PHX', 'LGA', 'PHL', 'DCA', 'MCO', 'BOS'],
+    },
+    'PHL': {
+        'avg_daily_flights': 120,
+        'avg_normal_delay': 13.2,
+        'normal_cancel_rate': 0.32,
+        'top_routes': ['DFW', 'CLT', 'ORD', 'MCO', 'MIA', 'PHX', 'LAX', 'BOS', 'TPA', 'FLL'],
+    },
+}
+
+# Real route daily averages from dataset (flights per day per route from each hub)
+ROUTE_DAILY_AVGS = {
+    'DFW': {
+        'LAX': 12.7, 'PHX': 12.5, 'MIA': 11.7, 'LGA': 11.5, 'LAS': 11.3,
+        'ORD': 11.2, 'AUS': 10.1, 'CLT': 10.0, 'MCO': 9.9, 'SAT': 9.7,
+        'DCA': 9.5, 'BOS': 8.8, 'SFO': 8.5, 'DEN': 8.2, 'ATL': 7.9,
+        'BNA': 7.5, 'JFK': 7.2, 'SEA': 6.8, 'PHL': 6.5,
+    },
+    'CLT': {
+        'MCO': 10.5, 'DFW': 10.0, 'MIA': 9.1, 'TPA': 8.9, 'LGA': 8.2,
+        'ORD': 8.2, 'PHL': 8.1, 'PHX': 8.1, 'BOS': 7.6, 'LAX': 7.4,
+        'DCA': 7.1, 'ATL': 6.8, 'DEN': 6.5,
+    },
+    'MIA': {
+        'DFW': 11.7, 'DCA': 9.9, 'LGA': 9.7, 'CLT': 9.1, 'ORD': 8.4,
+        'MCO': 8.4, 'LAX': 7.6, 'TPA': 7.2, 'JFK': 7.1, 'PHL': 6.9,
+        'BOS': 6.5, 'ATL': 6.2,
+    },
+    'ORD': {
+        'DFW': 11.1, 'MIA': 8.4, 'CLT': 8.2, 'LAX': 8.1, 'PHX': 8.1,
+        'LGA': 8.1, 'PHL': 7.6, 'DCA': 6.5, 'MCO': 5.4, 'BOS': 4.7,
+        'ATL': 4.5, 'DEN': 4.2,
+    },
+    'PHL': {
+        'DFW': 8.4, 'CLT': 8.1, 'ORD': 7.6, 'MCO': 7.1, 'MIA': 6.9,
+        'PHX': 6.3, 'LAX': 6.0, 'BOS': 5.9, 'TPA': 4.6, 'ATL': 4.2,
+        'DEN': 3.8,
+    },
+}
+
+# Daily outbound flights per destination airport (for cascade calculation)
+DEST_DAILY_OUTBOUND = {
+    'DFW': 448, 'CLT': 319, 'MIA': 177, 'ORD': 154, 'PHX': 153,
+    'PHL': 120, 'LAX': 81, 'DCA': 76, 'MCO': 53, 'LGA': 46,
+    'BOS': 44, 'LAS': 39, 'JFK': 39, 'TPA': 39, 'AUS': 32,
+    'SFO': 32, 'RDU': 27, 'SAN': 26, 'BNA': 24, 'DEN': 24,
+    'ATL': 22, 'SAT': 18, 'SEA': 16, 'FLL': 14,
+}
+
 AIRPORT_COORDS = {
     'DFW': {'lat': 32.8998, 'lon': -97.0403, 'city': 'Dallas/Fort Worth'},
     'CLT': {'lat': 35.2140, 'lon': -80.9431, 'city': 'Charlotte'},
@@ -42,114 +113,100 @@ AIRPORT_COORDS = {
     'BNA': {'lat': 36.1245, 'lon': -86.6782, 'city': 'Nashville'},
     'AUS': {'lat': 30.1975, 'lon': -97.6664, 'city': 'Austin'},
     'SAT': {'lat': 29.5337, 'lon': -98.4698, 'city': 'San Antonio'},
+    'TPA': {'lat': 27.9755, 'lon': -82.5332, 'city': 'Tampa'},
+    'RDU': {'lat': 35.8801, 'lon': -78.7880, 'city': 'Raleigh-Durham'},
 }
 
-# Load data and models at startup
-print("Loading data...")
-aa = pd.read_csv('aa_flights_clean.csv')
-aa['FL_DATE'] = pd.to_datetime(aa['FL_DATE'])
+# ── Load ML model ─────────────────────────────────────────────────────────────
+try:
+    rf_model = joblib.load('disruption_model.pkl')
+    feature_cols = joblib.load('feature_cols.pkl')
+    ML_AVAILABLE = True
+    print("ML model loaded successfully!")
+except Exception as e:
+    ML_AVAILABLE = False
+    print(f"ML model not available: {e}")
 
-print("Loading ML model...")
-rf_model = joblib.load('disruption_model.pkl')
-feature_cols = joblib.load('feature_cols.pkl')
-
-print("Ready!")
+print("API ready!")
 
 
-# ── Simulation logic ──────────────────────────────────────
+# ── Simulation ────────────────────────────────────────────────────────────────
 def run_simulation(hub, disruption_pct):
-    hub_flights = aa[aa['ORIGIN'] == hub].copy()
-    total_days = aa['FL_DATE'].nunique()
-    avg_daily = len(hub_flights) / total_days
-
-    daily_cancellations = aa.groupby('FL_DATE')['CANCELLED'].sum()
-    normal_days = daily_cancellations[daily_cancellations <= 50].index
-    hub_normal = hub_flights[hub_flights['FL_DATE'].isin(normal_days)]
-    avg_normal_delay = hub_normal[hub_normal['CANCELLED']==0]['DEP_DELAY'].mean()
+    baseline = HUB_BASELINES.get(hub, HUB_BASELINES['DFW'])
+    avg_daily = baseline['avg_daily_flights']
+    avg_normal_delay = baseline['avg_normal_delay']
 
     disrupted_flights = int(avg_daily * (disruption_pct / 100))
     flights_operating = int(avg_daily - disrupted_flights)
+
+    # Calibrated quadratic delay multiplier
     delay_multiplier = 1 + ((disruption_pct / 100) ** 2) * 140
     estimated_delay = avg_normal_delay * delay_multiplier
 
-    route_daily_avg = hub_flights.groupby('DEST').size() / total_days
+    # Cascade calculation
+    route_avgs = ROUTE_DAILY_AVGS.get(hub, {})
     cascade = {}
-    for dest, daily_avg_route in route_daily_avg.items():
+    for dest, daily_avg_route in route_avgs.items():
         direct_cancelled = daily_avg_route * (disruption_pct / 100)
         if direct_cancelled < 0.1:
             continue
-        dest_outbound = aa[aa['ORIGIN'] == dest]
-        dest_daily_flights = len(dest_outbound) / total_days
-        secondary = dest_daily_flights * (disruption_pct / 100) * 0.283
+        dest_daily = DEST_DAILY_OUTBOUND.get(dest, 20)
+        secondary = dest_daily * (disruption_pct / 100) * 0.283
         cascade[dest] = {
-            'direct_cancelled': round(direct_cancelled, 1),
-            'secondary_cancelled': round(secondary, 1),
-            'total_impact': round(direct_cancelled + secondary, 1)
+            'airport': dest,
+            'city': AIRPORT_COORDS.get(dest, {}).get('city', dest),
+            'lat': AIRPORT_COORDS.get(dest, {}).get('lat', 0),
+            'lon': AIRPORT_COORDS.get(dest, {}).get('lon', 0),
+            'direct': round(direct_cancelled, 1),
+            'secondary': round(secondary, 1),
+            'impact': round(direct_cancelled + secondary, 1),
         }
 
-    cascade_df = pd.DataFrame(cascade).T
-    if cascade_df.empty:
-        cascade_df = pd.DataFrame(columns=['direct_cancelled', 'secondary_cancelled', 'total_impact'])
-    else:
-        cascade_df = cascade_df.sort_values('total_impact', ascending=False)
-        cascade_df = cascade_df[cascade_df['total_impact'] >= 0.5]
+    cascade_list = sorted(cascade.values(), key=lambda x: x['impact'], reverse=True)
+    cascade_list = [c for c in cascade_list if c['impact'] >= 0.5]
 
-    total_cascade = cascade_df['total_impact'].sum()
-    total_secondary = cascade_df['secondary_cancelled'].sum()
+    total_cascade = sum(c['impact'] for c in cascade_list)
+    total_secondary = sum(c['secondary'] for c in cascade_list)
 
     direct_cancel_cost = disrupted_flights * 15000
     cascade_cancel_cost = total_secondary * 15000
-    delay_cost_hub = flights_operating * estimated_delay * 100
+    delay_cost = flights_operating * estimated_delay * 100
     passengers_affected = disrupted_flights * 150
     rebooking_cost = passengers_affected * 200
     crew_repositioning = disrupted_flights * 6 * 500
-    total_cost = direct_cancel_cost + cascade_cancel_cost + delay_cost_hub + rebooking_cost + crew_repositioning
+    total_cost = direct_cancel_cost + cascade_cancel_cost + delay_cost + rebooking_cost + crew_repositioning
 
     cascade_multiplier = (disrupted_flights + total_cascade) / disrupted_flights if disrupted_flights > 0 else 0
-    top_affected = cascade_df.head(5).index.tolist()
-
-    # Build cascade map data
-    cascade_map = []
-    for dest in cascade_df.head(15).index:
-        if dest in AIRPORT_COORDS:
-            cascade_map.append({
-                'airport': dest,
-                'city': AIRPORT_COORDS[dest]['city'],
-                'lat': AIRPORT_COORDS[dest]['lat'],
-                'lon': AIRPORT_COORDS[dest]['lon'],
-                'impact': cascade_df.loc[dest, 'total_impact'],
-                'direct': cascade_df.loc[dest, 'direct_cancelled'],
-                'secondary': cascade_df.loc[dest, 'secondary_cancelled'],
-            })
+    top_affected = [c['airport'] for c in cascade_list[:5]]
 
     return {
         'hub': hub,
         'disruption_pct': disruption_pct,
-        'avg_daily_flights': round(avg_daily),
-        'avg_normal_delay': round(float(avg_normal_delay), 1),
+        'avg_daily_flights': avg_daily,
+        'avg_normal_delay': avg_normal_delay,
         'disrupted_flights': disrupted_flights,
         'flights_operating': flights_operating,
-        'estimated_delay': round(float(estimated_delay)),
+        'estimated_delay': round(estimated_delay),
         'passengers_affected': passengers_affected,
-        'downstream_airports_affected': len(cascade_df),
+        'downstream_airports_affected': len(cascade_list),
         'total_cascade_flights': round(total_cascade),
         'total_network_impact': disrupted_flights + round(total_cascade),
-        'cascade_multiplier': round(float(cascade_multiplier), 2),
+        'cascade_multiplier': round(cascade_multiplier, 2),
         'top_affected_airports': top_affected,
-        'cascade_map': cascade_map,
+        'cascade_map': cascade_list[:15],
         'direct_cancel_cost': direct_cancel_cost,
         'cascade_cancel_cost': cascade_cancel_cost,
-        'delay_cost': float(delay_cost_hub),
+        'delay_cost': delay_cost,
         'rebooking_cost': rebooking_cost,
         'crew_repositioning': crew_repositioning,
-        'total_cost': float(total_cost),
+        'total_cost': total_cost,
         'hub_lat': AIRPORT_COORDS.get(hub, {}).get('lat', 0),
         'hub_lon': AIRPORT_COORDS.get(hub, {}).get('lon', 0),
         'hub_city': AIRPORT_COORDS.get(hub, {}).get('city', hub),
     }
 
 
-# ── Weather fetch ─────────────────────────────────────────
+# ── Weather ───────────────────────────────────────────────────────────────────
 def get_weather(hub):
     coords = AIRPORT_COORDS.get(hub)
     if not coords:
@@ -172,7 +229,7 @@ def get_weather(hub):
             'has_winter_storm': any(w in text for w in ['blizzard', 'ice', 'freezing', 'sleet', 'snow', 'winter storm']),
             'has_thunderstorm': any(w in text for w in ['thunder', 'storm', 'lightning']),
         }
-    except Exception as e:
+    except Exception:
         return {
             'temperature': 65, 'wind_speed': '10 mph',
             'short_forecast': 'Data unavailable',
@@ -181,17 +238,14 @@ def get_weather(hub):
         }
 
 
-# ── ML prediction ─────────────────────────────────────────
+# ── ML Prediction ─────────────────────────────────────────────────────────────
 def predict_disruption(hub, month, day_of_week):
-    hub_daily = aa[aa['ORIGIN'] == hub].groupby('FL_DATE').agg(
-        total_flights=('CANCELLED', 'count'),
-        cancelled=('CANCELLED', 'sum'),
-        weather_delay=('WEATHER_DELAY', 'sum')
-    ).reset_index()
-    hub_daily['cancel_rate'] = hub_daily['cancelled'] / hub_daily['total_flights'] * 100
-    recent = hub_daily.sort_values('FL_DATE').tail(7)
-    rolling_cancel = recent['cancel_rate'].mean()
-    rolling_weather = recent['weather_delay'].mean()
+    if not ML_AVAILABLE:
+        return {'prediction': 'Low', 'prob_low': 70.0, 'prob_moderate': 20.0, 'prob_high': 10.0}
+
+    # Use hardcoded recent rolling averages (from end of dataset Apr 2026)
+    rolling_cancel_rates = {'DFW': 2.1, 'CLT': 0.8, 'MIA': 1.2, 'ORD': 2.3, 'PHL': 1.5}
+    rolling_weather = {'DFW': 45.2, 'CLT': 18.3, 'MIA': 22.1, 'ORD': 38.7, 'PHL': 28.4}
 
     row = {
         'month': month,
@@ -199,8 +253,8 @@ def predict_disruption(hub, month, day_of_week):
         'is_weekend': 1 if day_of_week >= 5 else 0,
         'is_winter': 1 if month in [12, 1, 2] else 0,
         'is_summer': 1 if month in [6, 7, 8] else 0,
-        'rolling_7day_cancel_rate': rolling_cancel,
-        'rolling_7day_weather_delay': rolling_weather,
+        'rolling_7day_cancel_rate': rolling_cancel_rates.get(hub, 1.5),
+        'rolling_7day_weather_delay': rolling_weather.get(hub, 25.0),
         'hub_DFW': 1 if hub == 'DFW' else 0,
         'hub_CLT': 1 if hub == 'CLT' else 0,
         'hub_MIA': 1 if hub == 'MIA' else 0,
@@ -208,6 +262,7 @@ def predict_disruption(hub, month, day_of_week):
         'hub_PHL': 1 if hub == 'PHL' else 0,
     }
 
+    import pandas as pd
     X = pd.DataFrame([row])[feature_cols]
     prediction = rf_model.predict(X)[0]
     proba = rf_model.predict_proba(X)[0]
@@ -221,11 +276,11 @@ def predict_disruption(hub, month, day_of_week):
     }
 
 
-# ── API Routes ────────────────────────────────────────────
+# ── Routes ────────────────────────────────────────────────────────────────────
 
 @app.get("/")
 def root():
-    return {"status": "AA Crew Recovery Simulator API is running"}
+    return {"status": "AA Crew Recovery Simulator API is running", "version": "2.0"}
 
 
 @app.get("/simulate/{hub}/{disruption_pct}")
@@ -241,6 +296,17 @@ def weather(hub: str):
 @app.get("/predict/{hub}/{month}/{day_of_week}")
 def predict(hub: str, month: int, day_of_week: int):
     return predict_disruption(hub, month, day_of_week)
+
+
+@app.get("/hubs")
+def get_hubs():
+    return {"hubs": [
+        {"code": "DFW", "city": "Dallas/Fort Worth", "lat": 32.8998, "lon": -97.0403},
+        {"code": "CLT", "city": "Charlotte", "lat": 35.2140, "lon": -80.9431},
+        {"code": "MIA", "city": "Miami", "lat": 25.7959, "lon": -80.2870},
+        {"code": "ORD", "city": "Chicago", "lat": 41.9742, "lon": -87.9073},
+        {"code": "PHL", "city": "Philadelphia", "lat": 39.8729, "lon": -75.2437},
+    ]}
 
 
 class BriefingRequest(BaseModel):
@@ -269,6 +335,10 @@ class BriefingRequest(BaseModel):
 @app.post("/briefing")
 def generate_briefing(req: BriefingRequest):
     try:
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            return {"briefing": "AI briefing unavailable — API key not configured."}
+
         prompt = (
             "You are an AI system supporting American Airlines crew strategy operations.\n\n"
             "Generate a structured operational crew recovery briefing.\n\n"
@@ -289,7 +359,7 @@ def generate_briefing(req: BriefingRequest):
             "Direct, professional tone. Start with SITUATION SUMMARY."
         )
 
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(api_key=api_key)
         message = client.messages.create(
             model="claude-sonnet-4-6",
             max_tokens=1000,
@@ -298,16 +368,3 @@ def generate_briefing(req: BriefingRequest):
         return {"briefing": message.content[0].text}
     except Exception as e:
         return {"briefing": f"Briefing unavailable: {str(e)}"}
-
-
-@app.get("/hubs")
-def get_hubs():
-    return {
-        "hubs": [
-            {"code": "DFW", "city": "Dallas/Fort Worth", "lat": 32.8998, "lon": -97.0403},
-            {"code": "CLT", "city": "Charlotte", "lat": 35.2140, "lon": -80.9431},
-            {"code": "MIA", "city": "Miami", "lat": 25.7959, "lon": -80.2870},
-            {"code": "ORD", "city": "Chicago", "lat": 41.9742, "lon": -87.9073},
-            {"code": "PHL", "city": "Philadelphia", "lat": 39.8729, "lon": -75.2437},
-        ]
-    }

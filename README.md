@@ -32,7 +32,7 @@ I got in touch with someone on the Crew Strategy and Intelligence team at Americ
 
 That question stuck with me. So I spent several months building an answer using 16 months of real government flight data, a calibrated simulation engine, a machine learning model, and a live dashboard that anyone can open in a browser without installing anything.
 
-This is not a toy project. Every number in this simulator came from real data, every parameter was calibrated against a real historical event, and the model was validated against the worst storm in 16 months of AA operations with a 0.2% cost error on a $39 million event.
+Every number in this simulator came from real data, every parameter was calibrated against a real historical event, and the model was validated against the worst storm in 16 months of AA operations with a 0.2% cost error on a $39 million event.
 
 ---
 

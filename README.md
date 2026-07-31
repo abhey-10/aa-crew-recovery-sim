@@ -1,6 +1,7 @@
 # AA Crew Recovery Simulator
 
-**Built for American Airlines Crew Strategy & Intelligence**
+**AA Crew Recovery Simulator
+A crew disruption scenario simulator — built using American Airlines data**
 **Live Dashboard:** [aa-dashboard-ten.vercel.app](https://aa-dashboard-ten.vercel.app)
 **Backend API:** [aa-crew-recovery-sim.onrender.com](https://aa-crew-recovery-sim.onrender.com)
 **Author:** Abhey Sabesan Mageswaran Aryaan | MS Applied Data Science | USC Viterbi School of Engineering

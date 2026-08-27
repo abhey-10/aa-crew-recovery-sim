@@ -29,7 +29,7 @@ A crew disruption scenario simulator — built using American Airlines data**
 
 ## 1. Why I Built This
 
-I got in touch with someone on the Crew Strategy and Intelligence team at American Airlines who told me that one of the most valuable things a data scientist could build for airline operations is a tool that answers a very specific question: when a disruption starts at a hub, how bad is it going to get and how quickly can you quantify it?
+I got in touch with someone on the Crew Strategy and Intelligence team at an US based Airline who told me that one of the most valuable things a data scientist could build for airline operations is a tool that answers a very specific question: when a disruption starts at a hub, how bad is it going to get and how quickly can you quantify it?
 
 That question stuck with me. So I spent several months building an answer using 16 months of real government flight data, a calibrated simulation engine, a machine learning model, and a live dashboard that anyone can open in a browser without installing anything.
 
